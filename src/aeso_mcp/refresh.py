@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     end = args.end or market_today()
     start = args.start or end - timedelta(days=3)
     path = args.db or str(db_path())
-    key = os.environ.get("AESO_API_KEY", "")
+    key = os.environ.get("AESO_API_KEY", "").strip()  # pasted keys often carry a trailing newline
     if not key:
         print("Set AESO_API_KEY first.", file=sys.stderr)
         return 2
