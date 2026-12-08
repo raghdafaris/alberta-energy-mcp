@@ -1,0 +1,63 @@
+name: refresh-data
+
+# Daily: pull the last few days of AESO data (prices settle late), merge them into the
+# DuckDB file, and publish it as the "data-latest" release asset that the server downloads.
+on:
+  schedule:
+    - cron: "23 13 * * *"   # 06:23 Alberta time (MST)
+  workflow_dispatch:
+    inputs:
+      backfill_start:
+        description: "Optional first day to (re)load, YYYY-MM-DD (e.g. 2024-01-01). Empty = last 3 days."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-data
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AESO_API_KEY: ${{ secrets.AESO_API_KEY }}
+      AESO_DB_PATH: aeso.duckdb
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+
+      - name: Download the current data file (if any)
+        run: gh release download data-latest --pattern aeso.duckdb --clobber || echo "No published file yet"
+
+      - name: Refresh from the AESO API
+        run: |
+          if [ -n "${{ inputs.backfill_start }}" ]; then
+            aeso-refresh --db aeso.duckdb --start "${{ inputs.backfill_start }}"
+          else
+            aeso-refresh --db aeso.duckdb
+          fi
+
+      - name: Check the result
+        run: |
+          python - <<'PY'
+          import json
+          from aeso_mcp import queries, store
+          con = store.connect("aeso.duckdb", read_only=True)
+          status = queries.data_status(con)
+          print(json.dumps(status, indent=2, default=str))
+          assert status["hours"] > 0, "data file is empty"
+          PY
+
+      - name: Publish as the data-latest release asset
+        run: |
+          gh release view data-latest >/dev/null 2>&1 || gh release create data-latest \
+            --title "Latest AESO data" \
+            --notes "DuckDB file refreshed daily by the refresh-data workflow. Downloaded automatically by the MCP server."
+          gh release upload data-latest aeso.duckdb --clobber
